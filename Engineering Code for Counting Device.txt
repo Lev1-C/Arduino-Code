@@ -1,0 +1,157 @@
+#include <SoftwareSerial.h>
+#include <DFRobotDFPlayerMini.h>
+
+SoftwareSerial mySerial(2,3);
+DFRobotDFPlayerMini player;
+
+// LED and reed switch pins
+int ledPins[4] = {A1, A2, A3, A4};
+int reedPins[8] = {5,6,7,8,9,10,11,12};
+int buttonPin = 13;
+const unsigned long debounceDelay = 500; // 500ms
+unsigned long lastButtonTime = 0;
+int target = 0;
+int lastTarget = 0;
+bool answered = false;
+unsigned long reedStart[8] = {0,0,0,0,0,0,0,0};
+unsigned long lastWrong[8] = {0,0,0,0,0,0,0,0};
+bool firstWrong[8] = {true,true,true,true,true,true,true,true};
+
+// Track timing
+unsigned long trackStart = 0;
+unsigned long trackDuration = 0;
+
+// Button edge detection
+bool lastButtonState = HIGH;
+
+// Play track and record duration
+void playTrack(int track, unsigned long duration){
+  player.play(track);
+  trackStart = millis();
+  trackDuration = duration;
+}
+
+// Check if previous track finished
+bool trackFinished(){
+  return (millis() - trackStart >= trackDuration);
+}
+
+void setup() {
+  Serial.begin(9600);
+  mySerial.begin(9600);
+
+  if(!player.begin(mySerial)){
+    Serial.println("DFPlayer not detected");
+    while(true);
+  }
+
+  player.volume(25);
+
+  pinMode(buttonPin, INPUT_PULLUP);
+  for(int i=0;i<4;i++) pinMode(ledPins[i], OUTPUT);
+  for(int i=0;i<8;i++) pinMode(reedPins[i], INPUT_PULLUP);
+
+  randomSeed(analogRead(A0));
+
+  Serial.println("System ready");
+}
+
+void loop() {
+
+bool buttonState = digitalRead(buttonPin);
+
+// Check button release with debounce
+if(lastButtonState == LOW && buttonState == HIGH && (millis() - lastButtonTime) > debounceDelay){
+    lastButtonTime = millis();  // update last press time
+
+    // Turn off all LEDs
+    for(int i=0;i<4;i++) digitalWrite(ledPins[i], LOW);
+
+    // Generate new target not the same or adjacent to lastTarget
+    int allowed[] = {1,2,5,7,8};
+
+    do {
+      target = allowed[random(0,5)];
+    }
+    while(
+      target == lastTarget ||
+      target == lastTarget + 1 ||
+      target == lastTarget - 1 ||
+      (lastTarget == 8 && target == 1) ||
+      (lastTarget == 1 && target == 8)
+    );
+
+    lastTarget = target;
+    answered = false;
+
+    // Reset timers and wrong-answer trackers
+    for(int i=0;i<8;i++){
+      lastWrong[i] = 0;
+      firstWrong[i] = true;
+      reedStart[i] = 0;
+    }
+
+    // Check if correct reed is already pressed
+    if(digitalRead(reedPins[target-1]) == LOW){
+        int ledIndex = (target-1)/2;
+        digitalWrite(ledPins[ledIndex], HIGH);
+
+        Serial.println("Correct station already activated!");
+
+        if(trackFinished()) playTrack(9, 1500); // play correct sound
+        answered = true;
+    }
+
+    Serial.print("Generated station: ");
+    Serial.println(target);
+
+    if(trackFinished()) playTrack(target, 2000); // station 1–8 = 2s
+}
+
+  lastButtonState = buttonState;
+
+  // Reed switches logic
+  if(target > 0 && !answered){
+    for(int i=0;i<8;i++){
+      if(digitalRead(reedPins[i]) == LOW){
+        // Start timing if not already started
+        if(reedStart[i] == 0) reedStart[i] = millis();
+
+        // If held for ≥1s
+        if(millis() - reedStart[i] >= 600){
+          if(i == target-1){  // correct
+            int ledIndex = i/2;
+            digitalWrite(ledPins[ledIndex], HIGH);
+
+            Serial.println("Correct station selected");
+
+            if(trackFinished()) playTrack(9, 1500); // correct sound
+            answered = true;
+          }
+          else{ // wrong
+            unsigned long now = millis();
+            unsigned long waitTime = firstWrong[i] ? 1000 : 5000;
+
+            if(now - lastWrong[i] >= waitTime){
+              Serial.print("Wrong station triggered: ");
+              Serial.println(i+1);
+
+              if(trackFinished()) playTrack(10, 1000); // wrong sound 1s
+
+              lastWrong[i] = now;
+              firstWrong[i] = false;
+            }
+          }
+
+          // Reset the reed timer after processing
+          reedStart[i] = 0;
+        }
+
+      } else {
+        // Reset hold timer if released
+        reedStart[i] = 0;
+      }
+    }
+  }
+
+}
